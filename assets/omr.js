@@ -1,4 +1,4 @@
-/* 1모듈 OMR 실전 (1-A) */
+/* 1모듈 OMR 실전 (1-A) · 풀이일·회상 (1-B) */
 (function () {
   'use strict';
   var T = window.TOEIC;
@@ -9,8 +9,12 @@
   var dockIn = document.getElementById('dock-in');
   var ABCD = ['A', 'B', 'C', 'D'];
 
-  var view = 'home';      // home | run | sum | key | scale
-  var sumId = null;
+  var view = 'home';      // home | run | sum | key | scale | rev | recall
+  var sumId = null;       // 결과·풀이 화면의 세션 id
+  var recall = null;      // {list, i, back}
+  var urls = [];          // 사진 미리보기 objectURL (화면을 다시 그릴 때 해제)
+  var viewing = null;     // 크게 보는 사진 {pid, n}
+  var RXS = { A: '바로 맞음', B: '헷갈려 맞음', C: '둘 중 틀림', D: '아예 모름' };
   var draft = null;       // 세트 등록 화면의 임시 정답 {번호: 답}
   var timer = null;
 
@@ -23,6 +27,16 @@
   }
   function update(fn) {
     var list = load(), s = active(list);
+    if (!s) return null;
+    fn(s);
+    s.updatedAt = Date.now();
+    save(list);
+    return s;
+  }
+
+  function bySid(id) { return load().filter(function (x) { return x.id === id; })[0]; }
+  function updateById(id, fn) {
+    var list = load(), s = list.filter(function (x) { return x.id === id; })[0];
     if (!s) return null;
     fn(s);
     s.updatedAt = Date.now();
@@ -106,8 +120,11 @@
     var s = active(load());
     if (view === 'run' && !s) view = 'home';
     clearInterval(timer);
+    urls.forEach(function (u) { URL.revokeObjectURL(u); });
+    urls = [];
     T.wakeLock(view === 'run' && s.phase === 'rc');
-    ({ home: renderHome, run: renderRun, sum: renderSum, key: renderKey, scale: renderScale })[view](s);
+    ({ home: renderHome, run: renderRun, sum: renderSum, key: renderKey, scale: renderScale,
+      rev: renderRev, recall: renderRecall })[view](s);
     fitDock();
   }
 
@@ -138,6 +155,8 @@
       }).join('') + '</select>' +
       '<div class="row" style="margin-top:10px"><button class="btn" data-act="full">전체 실전</button>' +
       '<button class="btn primary" data-act="rc">RC 실전 75분</button></div></div>';
+    var rn = T.omrRecall().length;
+    if (rn) h += '<button class="btn" data-act="recall" style="margin-bottom:10px">회상<span class="sub">' + rn + '문항</span></button>';
     h += '<div class="row"><button class="btn" data-act="key">세트 등록</button>' +
       '<button class="btn" data-act="scale">환산표</button></div>';
     var done = load().filter(function (x) { return x.done; }).reverse();
@@ -215,7 +234,125 @@
     top.innerHTML = '<button class="link" data-act="home">← 목록</button><h1>' + esc(T.roundOf(s.set)) + '</h1>';
     app.innerHTML = '<div class="card"><pre class="sum">' + esc(T.omrBlock(s)) + '</pre></div>' +
       '<button class="btn" data-act="del">삭제</button>';
+    dockIn.innerHTML = T.omrStats(s).list.length ? '<button class="btn primary" data-act="rev">풀이</button>' : '';
+  }
+
+  /* ---------- 풀이일: 분류·1줄 해설·사진 ---------- */
+  function renderRev() {
+    var s = bySid(sumId);
+    if (!s) return go('home');
+    var list = T.omrStats(s).list;
+    top.innerHTML = '<button class="link" data-act="sum">← 결과</button><h1>' + esc(T.roundOf(s.set)) + ' 풀이</h1>' +
+      '<span class="meta" id="rvcount"></span>';
+    app.innerHTML = list.map(revCard).join('');
     dockIn.innerHTML = '';
+    revCount(list);
+    list.forEach(function (x) { drawPhotos(s.id, x.n, true); });
+  }
+  function revCard(x) {
+    var allowed = x.ok ? 'AB' : 'CD';   // 최종 답이 정답이면 A·B, 오답·미응답이면 C·D
+    return '<div class="card rv" id="v' + x.n + '">' +
+      '<div class="rv-h"><b class="' + (x.ok ? 'ok' : 'ng') + '">' + x.n + '</b> ' + x.part +
+      ' · 내 답 ' + (x.ans || '없음') + ' · 정답 ' + (x.key || '?') +
+      (x.flags.length ? ' <span class="muted">' + x.flags.join('·') + '</span>' : '') + '</div>' +
+      '<div class="rx">' + ABCD.map(function (k) {
+        return '<button class="rxb' + (x.c === k ? ' on' : '') + '" data-n="' + x.n + '" data-c="' + k + '"' +
+          (allowed.indexOf(k) < 0 ? ' disabled' : '') + '><b>' + k + '</b><small>' + RXS[k] + '</small></button>';
+      }).join('') + '</div>' +
+      '<input class="note" data-e="' + x.n + '" maxlength="200" placeholder="1줄 해설" value="' + esc(x.e) + '">' +
+      '<div class="phs" id="ph' + x.n + '"></div></div>';
+  }
+  function revCount(list) {
+    var el = document.getElementById('rvcount');
+    if (el) el.textContent = list.filter(function (x) { return x.c; }).length + '/' + list.length;
+  }
+  function classify(n, c) {
+    var s = updateById(sumId, function (s) {
+      var it = s.items[n] || (s.items[n] = {});
+      it.c = it.c === c ? '' : c;
+      it.cu = Date.now();
+    });
+    if (!s) return;
+    // 분류 버튼만 바꿈(해설 입력칸·사진·스크롤 유지)
+    var el = document.getElementById('v' + n);
+    if (el) el.querySelectorAll('.rxb').forEach(function (b) { b.classList.toggle('on', b.dataset.c === s.items[n].c); });
+    revCount(T.omrStats(s).list);
+  }
+  function note(n, v) {
+    updateById(sumId, function (s) {
+      var it = s.items[n] || (s.items[n] = {}), now = Date.now();
+      it.e = v.trim();
+      if (!it.e) delete it.eu;
+      else if (!it.eu) it.eu = now;   // 회상은 처음 쓴 날 다음 날부터
+      it.cu = now;
+    });
+  }
+  // edit: 풀이 화면(사진 추가·삭제) / 아니면 회상 화면("문제 보기"로 펼침)
+  function drawPhotos(sid, n, edit) {
+    T.photoList(sid, n).then(function (ps) {
+      var box = document.getElementById('ph' + n);
+      if (!box) return;
+      var imgs = ps.map(function (p) {
+        var u = URL.createObjectURL(p.blob);
+        urls.push(u);
+        return '<img src="' + u + '" data-pid="' + p.id + '" data-n="' + n + '" alt="">';
+      }).join('');
+      if (edit) {
+        box.innerHTML = imgs + '<label class="phadd">사진<input type="file" accept="image/*" multiple data-ph="' + n + '"></label>';
+      } else if (ps.length) {
+        box.innerHTML = '<button class="tr-toggle" data-act="pshow">문제 보기</button><div class="phimgs" hidden>' + imgs + '</div>';
+      }
+    }, function () { /* IndexedDB 미지원: 사진 없이 사용 */ });
+  }
+  function addPhotos(n, files) {
+    var sid = sumId;
+    files.reduce(function (p, f) {
+      return p.then(function () { return T.shrinkImage(f); }).then(function (b) { return T.photoAdd(sid, n, b); });
+    }, Promise.resolve()).then(function () { drawPhotos(sid, n, true); }, function () {
+      T.toast('사진 저장 실패');
+      drawPhotos(sid, n, true);
+    });
+  }
+  function showPhoto(img) {
+    viewing = { pid: img.dataset.pid, n: +img.dataset.n };
+    var ov = document.createElement('div');
+    ov.className = 'ov';
+    ov.id = 'ov';
+    ov.innerHTML = '<img src="' + img.src + '" alt=""><div class="row">' +
+      (view === 'rev' ? '<button class="btn" data-ov="del">삭제</button>' : '') +
+      '<button class="btn primary" data-ov="close">닫기</button></div>';
+    document.body.appendChild(ov);
+  }
+  function closePhoto() {
+    var ov = document.getElementById('ov');
+    if (ov) ov.remove();
+    viewing = null;
+  }
+
+  /* ---------- 회상 ---------- */
+  function startRecall() {
+    var list = T.omrRecall();
+    for (var i = list.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1)), t = list[i];
+      list[i] = list[j]; list[j] = t;
+    }
+    recall = { list: list, i: 0, back: false };
+    go('recall');
+  }
+  function renderRecall() {
+    if (!recall || !recall.list.length) return go('home');
+    var r = recall, x = r.list[r.i];
+    top.innerHTML = '<button class="link" data-act="home">← 목록</button><h1>회상</h1>' +
+      '<span class="meta">' + (r.i + 1) + ' / ' + r.list.length + '</span>';
+    app.innerHTML = '<div class="card"><div class="muted">' + esc(T.bookOf(x.set)) + '</div>' +
+      '<p class="rc-no">' + esc(T.roundOf(x.set)) + '-' + x.n + ' <span class="muted">' + x.part + '</span></p>' +
+      '<p class="stat">내 답 <b class="' + (x.ok ? 'ok' : 'ng') + '">' + (x.ans || '없음') + '</b> · 정답 <b class="ok">' +
+      (x.key || '?') + '</b></p><div class="phs" id="ph' + x.n + '"></div></div>' +
+      (r.back ? '<div class="card"><p class="stat" id="rcback">' + esc(x.e) + '</p></div>' : '');
+    dockIn.innerHTML = r.back
+      ? '<button class="btn primary" data-act="rnext">' + (r.i + 1 < r.list.length ? '다음' : '끝') + '</button>'
+      : '<button class="btn primary" data-act="rflip">뒤집기</button>';
+    drawPhotos(x.sid, x.n, false);
   }
 
   /* ---------- 세트 등록 ---------- */
@@ -329,11 +466,22 @@
 
   /* ---------- 입력 ---------- */
   document.addEventListener('click', function (e) {
+    var ovb = e.target.closest('[data-ov]');
+    if (ovb) {
+      if (ovb.dataset.ov === 'del' && viewing && confirm('사진을 지울까요?')) {
+        var n = viewing.n;
+        T.photoDel(viewing.pid).then(function () { drawPhotos(sumId, n, true); });
+      }
+      return closePhoto();
+    }
+    var img = e.target.closest('img[data-pid]');
+    if (img) return showPhoto(img);
     var li = e.target.closest('[data-sum]');
     if (li) { sumId = li.dataset.sum; return go('sum'); }
     var b = e.target.closest('button');
     if (!b) return;
     var d = b.dataset;
+    if (d.n && d.c) return classify(+d.n, d.c);
     if (d.n && d.a) return mark(+d.n, d.a);
     if (d.n && d.f) return flag(+d.n, d.f);
     if (d.k) {
@@ -364,10 +512,34 @@
       case 'del':
         if (!confirm('이 기록을 지울까요?')) return;
         save(load().filter(function (x) { return x.id !== sumId; }));
+        T.photoDelSession(sumId).catch(function () {});
         return go('home');
+      case 'sum': return go('sum');
+      case 'rev': return go('rev');
+      case 'recall': return startRecall();
+      case 'rflip': recall.back = true; return render();
+      case 'rnext':
+        if (recall.i + 1 >= recall.list.length) { recall = null; return go('home'); }
+        recall.i++; recall.back = false;
+        return go('recall');
+      case 'pshow':
+        var box = b.nextElementSibling;
+        box.hidden = !box.hidden;
+        return;
     }
   });
+  document.addEventListener('input', function (e) {
+    var n = e.target.dataset && e.target.dataset.e;
+    if (n) note(+n, e.target.value);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.dataset && e.target.dataset.e) e.target.blur();
+  });
   document.addEventListener('change', function (e) {
+    if (e.target.dataset && e.target.dataset.ph) {
+      addPhotos(+e.target.dataset.ph, [].slice.call(e.target.files || []));
+      return;
+    }
     var id = e.target.id;
     if (id === 'kbook' || id === 'kround' || id === 'karea') {
       var f = keyForm();

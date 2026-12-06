@@ -312,18 +312,103 @@
     }
     if (st.list.length) {
       L.push('[오답·찍음·헷갈림·연장 문항]');
-      st.list.forEach(function (x) {
-        L.push((x.c || '-') + ' | ' + round + '-' + x.n + ' / ' + x.part + ' / 내 답 ' + (x.ans || '없음') +
-          '·정답 ' + (x.key || '?') + (x.flags.length ? ' / ' + x.flags.join('·') : '') + ' / ' +
-          (x.e || (x.c ? '(해설 없음)' : '(분류 전)')));
-      });
+      st.list.forEach(function (x) { L.push(omrLine(round, x)); });
     }
     return L.join('\n');
   }
+  function omrLine(round, x) {
+    return (x.c || '-') + ' | ' + round + '-' + x.n + ' / ' + x.part + ' / 내 답 ' + (x.ans || '없음') +
+      '·정답 ' + (x.key || '?') + (x.flags.length ? ' / ' + x.flags.join('·') : '') + ' / ' +
+      (x.e || (x.c ? '(해설 없음)' : '(분류 전)'));
+  }
 
+  // 그날 본 실전 전체 + 다른 날 본 실전을 그날 풀이(분류·1줄 해설)한 문항
   function omrDayBlock(day) {
-    return omrSessions().filter(function (s) { return dayKey(s.startedAt) === day; })
-      .map(function (s) { return omrBlock(s); }).join('\n\n');
+    var out = [];
+    omrSessions().forEach(function (s) {
+      if (dayKey(s.startedAt) === day) return out.push(omrBlock(s));
+      var items = s.items || {};
+      var rows = omrStats(s).list.filter(function (x) { var cu = (items[x.n] || {}).cu; return cu && dayKey(cu) === day; });
+      if (!rows.length) return;
+      out.push(['■ 실전 풀이 — ' + s.set + ' (' + dayKey(s.startedAt).slice(5) + ' 실전)']
+        .concat(rows.map(function (x) { return omrLine(roundOf(s.set), x); })).join('\n'));
+    });
+    return out.join('\n\n');
+  }
+
+  // 회상 대상: 1줄 해설을 쓴 날(eu)의 다음 날부터
+  function omrRecall(now) {
+    var today = dayKey(now || Date.now()), out = [];
+    omrSessions().forEach(function (s) {
+      if (!s.done) return;
+      omrStats(s).list.forEach(function (x) {
+        var it = s.items[x.n];
+        if (x.e && it.eu && dayKey(it.eu) < today) out.push(Object.assign({ sid: s.id, set: s.set }, x));
+      });
+    });
+    return out;
+  }
+
+  /* ---------- 사진 (IndexedDB 'toeic', 백업 미포함) ---------- */
+  var idbP = null;
+  function idb() {
+    if (!idbP) {
+      idbP = new Promise(function (res, rej) {
+        var r = indexedDB.open(IDB_NAME, 1);
+        r.onupgradeneeded = function () {
+          var st = r.result.createObjectStore('photos', { keyPath: 'id' });
+          st.createIndex('k', 'k');
+          st.createIndex('sid', 'sid');
+        };
+        r.onsuccess = function () { res(r.result); };
+        r.onerror = function () { idbP = null; rej(r.error); };
+      });
+    }
+    return idbP;
+  }
+  function photoTx(mode, fn) {
+    return idb().then(function (db) {
+      return new Promise(function (res, rej) {
+        var t = db.transaction('photos', mode), req = fn(t.objectStore('photos'));
+        t.oncomplete = function () { res(req ? req.result : undefined); };
+        t.onerror = t.onabort = function () { rej(t.error); };
+      });
+    });
+  }
+  function photoAdd(sid, n, blob) {
+    return photoTx('readwrite', function (st) {
+      return st.put({ id: uid(), sid: sid, n: n, k: sid + ':' + n, blob: blob, at: Date.now() });
+    });
+  }
+  function photoList(sid, n) {
+    return photoTx('readonly', function (st) { return st.index('k').getAll(sid + ':' + n); })
+      .then(function (r) { return (r || []).sort(function (a, b) { return a.at - b.at; }); });
+  }
+  function photoDel(id) { return photoTx('readwrite', function (st) { return st.delete(id); }); }
+  function photoDelSession(sid) {
+    return photoTx('readwrite', function (st) {
+      st.index('sid').openCursor(IDBKeyRange.only(sid)).onsuccess = function (e) {
+        var c = e.target.result;
+        if (c) { c.delete(); c.continue(); }
+      };
+    });
+  }
+  // 긴 변 1280px JPEG 로 줄임
+  function shrinkImage(file) {
+    return new Promise(function (res, rej) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+        var c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * k);
+        c.height = Math.round(img.naturalHeight * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        c.toBlob(function (b) { b ? res(b) : rej(new Error('변환 실패')); }, 'image/jpeg', 0.85);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); rej(new Error('이미지 아님')); };
+      img.src = url;
+    });
   }
 
   function omrCsv() {
@@ -458,7 +543,9 @@
 
   function resetAll() {
     ownKeys().forEach(function (k) { localStorage.removeItem(k); });
-    try { indexedDB.deleteDatabase(IDB_NAME); } catch (e) { /* 미지원 무시 */ }
+    function drop() { try { indexedDB.deleteDatabase(IDB_NAME); } catch (e) { /* 미지원 무시 */ } }
+    if (idbP) idbP.then(function (db) { db.close(); idbP = null; drop(); }, drop);   // 열린 연결이 있으면 닫고 지움
+    else drop();
   }
 
   /* ---------- 기타 ---------- */
@@ -497,7 +584,9 @@
     p5WrongLatest: p5WrongLatest, p5WrongPoints: p5WrongPoints, p5Csv: p5Csv,
     PARTS: PARTS, RC_MS: RC_MS, MODE_LABEL: MODE_LABEL, partOf: partOf, bookOf: bookOf, roundOf: roundOf,
     omrSessions: omrSessions, omrSets: omrSets, omrScale: omrScale, checkScale: checkScale, score: score,
-    omrStats: omrStats, omrBlock: omrBlock, omrCsv: omrCsv,
+    omrStats: omrStats, omrBlock: omrBlock, omrCsv: omrCsv, omrRecall: omrRecall,
+    photoAdd: photoAdd, photoList: photoList, photoDel: photoDel, photoDelSession: photoDelSession,
+    shrinkImage: shrinkImage,
     blockMakers: blockMakers, dayText: dayText, copyText: copyText,
     csvText: csvText, download: download, stamp: stamp,
     backupData: backupData, restore: restore, resetAll: resetAll,

@@ -339,6 +339,114 @@ def t_omr(browser):
     ctx.close()
 
 
+def png_bytes(w, h):
+    import pymupdf
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, w, h), False)
+    pix.clear_with(200)
+    return pix.tobytes('png')
+
+
+def t_review(browser):
+    print('[1-B 풀이일 — 분류 제한·1줄 해설·사진·회상·환산표]')
+    ctx, page = new_page(browser)
+    page.on('dialog', lambda d: d.accept())
+    page.goto(URL_OMR)
+    key = page.evaluate(f'() => SETS.sets[{json.dumps(SET1)}].key')
+    wrong = lambda n: 'A' if key[str(n)] != 'A' else 'B'
+    check('교재 환산표 LC·RC 등록', page.evaluate(
+        '() => { const s = SETS.scale["YBM 실전토익 RC 1000 Vol.2"]; return s.LC.length === 21 && s.RC.length === 21; }'))
+    check('환산: RC 61 → 235~285, LC 0 → 5', page.evaluate(
+        '() => TOEIC.score("YBM 실전토익 RC 1000 Vol.2", "RC", 61) === "235~285" && TOEIC.score("YBM 실전토익 RC 1000 Vol.2", "LC", 0) === "5"'))
+    t = page.evaluate('Date.now()')
+    items = {'101': {'t': key['101'], 'f': key['101'], 'h': True, 'at': t},
+             '102': {'t': wrong(102), 'f': wrong(102), 'at': t}}
+    for n in range(104, 201):
+        items[str(n)] = {'t': key[str(n)], 'f': key[str(n)], 'at': t}
+    sess = {'id': 'r1', 'startedAt': t, 'updatedAt': t, 'set': SET1, 'mode': 'rc', 'phase': 'done',
+            'rcStart': t, 'endAt': t + 60_000, 'laps': [], 'items': items, 'done': True}
+    page.evaluate("""s => {
+        localStorage.setItem('toeic.omr.sessions', JSON.stringify([s]));
+        return new Promise(r => { const q = indexedDB.open('hkh', 1);
+          q.onupgradeneeded = () => q.result.createObjectStore('x');
+          q.onsuccess = () => { q.result.close(); r(); }; });
+    }""", sess)
+    page.reload()
+    page.click('[data-sum]')
+    page.click('[data-act=rev]')
+    check('풀이 목록 = 헷갈림·오답·미응답', page.locator('.rv').count() == 3, page.locator('.rv').count())
+    en = lambda n: page.evaluate(f'() => [...document.querySelectorAll("#v{n} .rxb")].filter(b => !b.disabled).map(b => b.dataset.c).join("")')
+    check('정답 문항은 A·B만', en(101) == 'AB', en(101))
+    check('오답 문항은 C·D만', en(102) == 'CD', en(102))
+    check('미응답 문항은 C·D만', en(103) == 'CD', en(103))
+    page.set_viewport_size({'width': 390, 'height': 300})
+    page.evaluate('document.querySelector("#v102 .rx").scrollIntoView({block: "center"})')
+    y0 = page.evaluate('window.scrollY')
+    page.click('#v102 [data-c=C]')
+    check('분류 후 스크롤 유지', page.evaluate('window.scrollY') == y0 and y0 > 0, y0)
+    page.set_viewport_size(MOBILE)
+    page.click('#v101 [data-c=B]')
+    page.fill('#v102 .note', '시제 일치 놓침')
+    it = page.evaluate('() => TOEIC.omrSessions()[0].items')
+    check('분류·1줄 해설 저장', it['101']['c'] == 'B' and it['102']['c'] == 'C' and it['102']['e'] == '시제 일치 놓침' and it['102'].get('eu'), it['102'])
+    check('분류 개수 표시', page.inner_text('#rvcount') == '2/3', page.inner_text('#rvcount'))
+
+    page.set_input_files('#v102 input[type=file]', files=[{'name': 'a.png', 'mimeType': 'image/png', 'buffer': png_bytes(2000, 1000)}])
+    page.wait_for_selector('#ph102 img')
+    info = page.evaluate("""() => TOEIC.photoList('r1', 102).then(ps => createImageBitmap(ps[0].blob)
+        .then(b => [ps.length, ps[0].blob.type, b.width, b.height]))""")
+    check('사진 긴 변 1280px JPEG', info == [1, 'image/jpeg', 1280, 640], info)
+    check('백업에 사진 없음', 'blob' not in json.dumps(page.evaluate('TOEIC.backupData()')))
+    shot(page, '9_review')
+    page.click('#ph102 img')
+    check('사진 크게 보기', page.locator('#ov').is_visible())
+    page.click('[data-ov=close]')
+
+    txt = page.evaluate('TOEIC.dayText()')
+    check('기록 텍스트: 분류·1줄 해설', f'C | TEST 1-102 / P5 / 내 답 {wrong(102)}·정답 {key["102"]} / 시제 일치 놓침' in txt
+          and f'B | TEST 1-101 / P5 / 내 답 {key["101"]}·정답 {key["101"]} / 헷갈림 / (해설 없음)' in txt, txt)
+    page.click('[data-act=sum]')
+    page.click('[data-act=home]')
+    check('회상: 해설 쓴 당일은 없음', page.locator('[data-act=recall]').count() == 0)
+
+    page.clock.run_for(86_400_000)                                      # 다음 날
+    page.reload()
+    check('회상: 다음 날 1문항', '1문항' in page.inner_text('[data-act=recall]'))
+    page.click('[data-act=recall]')
+    front = page.inner_text('main')
+    check('회상 앞면: 세트-번호·내 답·정답, 해설 숨김', 'TEST 1-102' in front and f'내 답 {wrong(102)}' in front
+          and '시제 일치 놓침' not in front, front)
+    page.wait_for_selector('[data-act=pshow]')
+    check('사진은 접힘', page.locator('.phimgs').is_hidden())
+    page.click('[data-act=pshow]')
+    check('문제 보기로 펼침', page.locator('.phimgs img').is_visible())
+    shot(page, '10_recall')
+    page.click('[data-act=rflip]')
+    check('회상 뒷면: 1줄 해설', page.inner_text('#rcback') == '시제 일치 놓침')
+    page.click('[data-act=rnext]')
+    check('회상 끝 → 목록', page.locator('[data-act=recall]').count() == 1)
+
+    # 다음 날 풀이한 문항은 그날 기록에 '실전 풀이' 블록으로
+    page.click('[data-sum]')
+    page.click('[data-act=rev]')
+    page.click('#v103 [data-c=D]')
+    day2 = page.evaluate('TOEIC.dayText()')
+    check('다음 날 풀이 블록', f'■ 실전 풀이 — {SET1} (12-06 실전)\nD | TEST 1-103 / P5 / 내 답 없음·정답 {key["103"]} / (해설 없음)' in day2
+          and 'TEST 1-102' not in day2, day2)
+    csv_text = page.evaluate('TOEIC.omrCsv()')
+    check('CSV 분류·1줄 해설', ',C,시제 일치 놓침' in csv_text)
+
+    page.click('[data-act=sum]')
+    page.click('[data-act=del]')
+    page.wait_for_timeout(200)
+    check('기록 삭제 시 사진도 삭제', page.evaluate("TOEIC.photoList('r1', 102).then(p => p.length)") == 0)
+    page.evaluate("TOEIC.photoAdd('r2', 101, new Blob(['x']))")
+    page.evaluate('TOEIC.resetAll()')
+    page.wait_for_timeout(300)
+    dbs = page.evaluate('indexedDB.databases().then(d => d.map(x => x.name))')
+    check('초기화: toeic DB만 삭제, hkh DB 그대로', 'hkh' in dbs and 'toeic' not in dbs, dbs)
+    ctx.close()
+
+
 def t_build_validation():
     print('[build_data.py 검증 실패 케이스]')
     tmp = Path(tempfile.mkdtemp())
@@ -373,6 +481,7 @@ def main():
         t_timer_and_flow(browser)
         t_merge_and_text(browser)
         t_omr(browser)
+        t_review(browser)
         browser.close()
     t_build_validation()
     bad = [r for r in results if not r[1]]
