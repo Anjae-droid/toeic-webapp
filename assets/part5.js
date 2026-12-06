@@ -91,6 +91,9 @@
   function fitDock() {
     dock.hidden = !dockIn.innerHTML || document.body.classList.contains('typing');
     app.style.paddingBottom = dock.hidden ? '' : (dock.offsetHeight + 16) + 'px';
+    var q = view === 'q' && !dock.hidden;
+    app.classList.toggle('qview', q);
+    app.style.minHeight = q ? (window.innerHeight - top.offsetHeight) + 'px' : '';
   }
 
   function render(resetScroll) {
@@ -116,7 +119,8 @@
       dockIn.innerHTML = '<button class="btn primary" data-act="next">다음</button>';
       return;
     }
-    var h = '<div class="card"><p class="q-text">' + sentence(q) + '</p></div>';
+    // 위·아래 빈칸을 같은 비율로 나눠 문제를 선지 쪽으로 내림(빈 공간의 절반)
+    var h = '<div class="gap"></div><div class="card"><p class="q-text">' + sentence(q) + '</p></div>';
     if (it) {
       var target = T.settings().targetSec;
       var exps = T.p5Exps();
@@ -131,7 +135,7 @@
         '<p class="tr" id="tr" hidden>' + esc(q.tr) + '</p>' +
         '</div>';
     }
-    app.innerHTML = h;
+    app.innerHTML = h + '<div class="gap"></div>';
     var opts = '<div class="opts">' + ['A', 'B', 'C', 'D'].map(function (k, i) {
       var cls = 'opt';
       if (it && k === q.a) cls += ' is-correct';

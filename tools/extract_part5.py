@@ -21,6 +21,10 @@ PDF = ROOT / 'PDF 자료' / 'YBM_TOEIC_LC_1000_Vol.2_PART_5.pdf'
 OUT = ROOT / 'source' / 'part5_문항.csv'
 FIELDS = ['번호', '문장', 'A', 'B', 'C', 'D', '정답', '해석', '태그', '검토필요']
 BLANK = '-------'
+# 교재 정답 오기 정정 {번호: 정답} — 격자·문항별 정답 대조 후 적용
+ANSWER_FIX = {
+    37: 'C',  # 교재 (D) functions → (C) alternatives. 해석 "포장 대안들"과 일치 (재환 확인 2026-12-06)
+}
 HEADER_Y = 60   # 머리글(교재명) 아래
 FOOTER_Y = 775  # 바닥글(저작권 문구) 위
 
@@ -150,6 +154,8 @@ def main():
             why.append(f'정답 격자 불일치({grid.get(n)}/{ans})')
         if not tr:
             why.append('해석 없음')
+        if n in ANSWER_FIX:
+            ans = ANSWER_FIX[n]
         if why:
             problems.append((n, why))
         prev = manual.get(str(n), {})

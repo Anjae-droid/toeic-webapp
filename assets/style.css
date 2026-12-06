@@ -92,6 +92,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .dock .btn { margin-top: 10px; }
 body.typing .dock { display: none; }
 
+main.qview { display: flex; flex-direction: column; }
+main.qview > .card { flex: none; width: 100%; }
+.gap { flex: 1 1 0; }
+
 /* 결과·해설 */
 .result { font-size: 17px; font-weight: 700; margin: 0 0 10px; }
 .result.ok { color: var(--correct); }

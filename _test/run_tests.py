@@ -109,6 +109,12 @@ def t_timer_and_flow(browser):
     page.click('[data-act=all]')
     check('1번 문항 표시', 'P5-1' in page.inner_text('#top'))
     check('풀기 전 태그 비노출', page.locator('.tag').count() == 0 and '문법 - 품사' not in page.content())
+    g = page.evaluate("""() => {
+        const c = document.querySelector('main .card').getBoundingClientRect();
+        return [c.top - document.getElementById('top').getBoundingClientRect().bottom,
+                document.getElementById('dock').getBoundingClientRect().top - c.bottom];
+    }""")
+    check('문제가 빈 공간 가운데(위·아래 간격 비슷)', abs(g[0] - g[1]) < 40, g)
     shot(page, '2_question')
 
     page.clock.run_for(10_000)
