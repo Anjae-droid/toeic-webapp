@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 현재 상태
 
-2026-12-06: 2모듈(Part 5) 추출·빌드·화면·회귀 테스트 구현. Part 5 태그는 1~10번 초안만 있음(게이트 ① 검수 대기), 저장소 https://github.com/Anjae-droid/toeic-webapp → Pages https://anjae-droid.github.io/toeic-webapp/ (main 루트). 커밋 작성자는 저장소 로컬 설정의 noreply 주소. 1-A·1-B 미착수.
+2026-12-06: 2모듈(Part 5, 태그 100문항)·1-A(OMR 실전, 정답키 TEST 1~10) 구현·배포. 1-B(풀이일) 남음. 환산표 값은 재환 입력 대기. 저장소 https://github.com/Anjae-droid/toeic-webapp → Pages https://anjae-droid.github.io/toeic-webapp/ (main 루트). 커밋 작성자는 저장소 로컬 설정의 noreply 주소. 1-A·1-B 미착수.
 진행 체크리스트는 [00. 기획서/기획서_클로드.md](00.%20기획서/기획서_클로드.md) 의 "진행 상황".
 **모든 설계 결정은 [00. 기획서/기획_토익_웹앱.md](00.%20기획서/기획_토익_웹앱.md) 에 있습니다. 구현 전에 그 문서의 5장(알려진 함정)·6장(결정 사항)을 먼저 읽습니다.**
 기획서 1~6장은 claude.ai 기획 채팅이 확정하므로 고치지 않습니다. Claude Code 는 7장(버전별 변경)과 8장(남은 작업)만 갱신합니다. 설계·사용법 상세는 `README_토익웹앱.md`(구현 시 작성)에 씁니다.

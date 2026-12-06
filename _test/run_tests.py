@@ -223,6 +223,122 @@ def t_merge_and_text(browser):
     ctx.close()
 
 
+URL_OMR = (ROOT / 'omr.html').as_uri()
+SET1 = 'YBM 실전토익 RC 1000 Vol.2-TEST 1'
+
+
+def t_omr(browser):
+    print('[1모듈 OMR — 시간 내/최종 답·랩·연장·환산·세트 등록]')
+    ctx, page = new_page(browser)
+    page.on('dialog', lambda d: d.accept())
+    page.goto(URL_OMR)
+    key = page.evaluate(f'() => SETS.sets[{json.dumps(SET1)}].key')
+    check('정답키 TEST 1~10 미리 등록', page.evaluate('Object.keys(SETS.sets).length') == 10 and len(key) == 100)
+    wrong = lambda n: 'A' if key[str(n)] != 'A' else 'B'
+    page.select_option('#set', SET1)
+    shot(page, '5_omr_home')
+    page.click('[data-act=rc]')
+    check('RC 실전 시작 → 101~200 표시', page.locator('#r101').count() == 1 and page.locator('#r1').count() == 0)
+
+    def tap(n, a):
+        page.click(f'#r{n} [data-a="{a}"]')
+
+    def item(n):
+        return page.evaluate(f'() => (TOEIC.omrSessions().slice(-1)[0].items[{n}] || {{}})')
+
+    tap(101, key['101'])
+    tap(102, wrong(102))
+    page.click('#r102 [data-f=g]')
+    tap(103, 'C'); tap(103, 'C')
+    check('같은 선지 다시 누르면 지움', item(103).get('f') == '')
+    page.evaluate('document.getElementById("r120").scrollIntoView()')
+    y0 = page.evaluate('window.scrollY')
+    tap(121, 'A')
+    check('OMR 입력 후 스크롤 유지', page.evaluate('window.scrollY') == y0 and y0 > 0)
+    tap(121, 'A')
+    shot(page, '6_omr_run')
+
+    page.clock.run_for(12 * 60_000); page.click('[data-lap=p5]')
+    tap(131, key['131'])
+    page.clock.run_for(7 * 60_000); page.click('[data-lap=p6]')        # 19:00 → P7 진입
+    tap(147, key['147']); tap(148, key['148'])
+    page.clock.run_for(2 * 60_000); page.click('[data-lap=p7]')        # 지문1 (~148) 2:00
+    tap(149, key['149']); tap(150, wrong(150))
+    page.clock.run_for(150_000); page.click('[data-lap=p7]')           # 지문2 (~150) 2:30
+    page.reload()
+    check('새로 고침 후 실전 이어짐', page.locator('#r101').count() == 1)
+    clock = page.inner_text('#clock')
+    check('경과 시간 이어짐(23:30)', clock.startswith('23:3'), clock)
+
+    page.clock.run_for(52 * 60_000 + 30_000)                           # 76:00 → 연장
+    page.clock.run_for(1000)
+    check('75분 후 연장 표시', '연장' in page.inner_text('#clock'), page.inner_text('#clock'))
+    tap(160, key['160'])
+    tap(150, key['150'])                                               # 시간 내 오답 → 연장 중 정정
+    i150, i160 = item(150), item(160)
+    check('연장 중 정정: 시간 내 답 유지·최종 답 변경', i150.get('t') == wrong(150) and i150.get('f') == key['150'] and i150.get('x'), i150)
+    check('연장 중 새 입력: 시간 내 답 없음', not i160.get('t') and i160.get('f') == key['160'] and i160.get('x'), i160)
+    check('연장 입력 줄 표시', page.locator('#r150 .ext-dot').count() == 1)
+    shot(page, '7_omr_ext')
+    page.click('[data-act=finish]')
+
+    st = page.evaluate('() => TOEIC.omrStats(TOEIC.omrSessions().slice(-1)[0])')
+    rc = st['area']['RC']
+    check('시간 내 정답 수', rc['t'] == 5, rc)          # 101,131,147,148,149
+    check('무제한 정답 수', rc['f'] == 7, rc)           # + 150, 160
+    near = lambda a, b: abs(a - b) < 2000   # 가짜 시계도 클릭 사이 실제 시간만큼 흐름
+    check('P7 진입 = P6 종료(19:00)', near(st['p7in'], 19 * 60_000), st['p7in'])
+    ps = st['passages']
+    check('지문별 시간', [p['max'] for p in ps] == [148, 150] and near(ps[0]['ms'], 120_000) and near(ps[1]['ms'], 150_000), ps)
+    check('못 푼 문항(시간 종료 시)', st['blank'] == 100 - 7, st['blank'])   # 시간 내 입력 7개(101,102,131,147~150)
+    check('찍음 집계', st['guess'] == {'n': 1, 'ok': 0}, st['guess'])
+    txt = page.inner_text('pre.sum')
+    check('결과: 연장 분', 'RC 실전 75분 (연장 1분)' in txt, txt)
+    check('결과: 연장 문항 줄', '- | TEST 1-160 / P7 / 내 답 ' + key['160'] + '·정답 ' + key['160'] + ' / 연장 / (분류 전)' in txt, txt)
+    check('결과: 찍음 줄', f'TEST 1-102 / P5 / 내 답 {wrong(102)}·정답 {key["102"]} / 찍음' in txt, txt)
+    check('결과: 지문 줄', '지문1 (~148) 2:00 / 지문2 (~150) 2:30' in txt, txt)
+    shot(page, '8_omr_sum')
+
+    # 환산표 화면 입력 → 결과에 환산
+    page.click('[data-act=home]')
+    page.click('[data-act=scale]')
+    page.fill('#sbook', 'YBM 실전토익 RC 1000 Vol.2')
+    page.fill('#spaste', 'RC\t0\t6\t5\t30\nRC\t7\t100\t35\t495')
+    page.click('[data-act=ssave]')
+    check('환산표 저장', page.evaluate('TOEIC.omrScale("YBM 실전토익 RC 1000 Vol.2").RC.length') == 2)
+    page.fill('#spaste', 'RC 0 5 5 5\nRC 7 100 10 495')                 # 빈틈 → 거부
+    page.click('[data-act=ssave]')
+    check('빈틈 있는 환산표 거부', page.evaluate('TOEIC.omrScale("YBM 실전토익 RC 1000 Vol.2").RC[0][1]') == 6)
+    page.click('[data-act=home]')
+    page.click('[data-sum]')
+    check('환산 RC 시간 내·무제한', '환산 RC: 시간 내 5~30 · 무제한 35~495' in page.inner_text('pre.sum'))
+
+    # 세트 등록(100자 붙여넣기) → 전체 실전
+    page.click('[data-act=home]')
+    page.click('[data-act=key]')
+    page.fill('#kbook', '테스트 교재'); page.fill('#kround', 'TEST 1')
+    page.select_option('#karea', 'LC')
+    page.fill('#kpaste', 'ABCD ' * 25)
+    page.click('[data-act=kpaste]')
+    page.click('#k5 [data-a=D]')                                        # 번호별 수정
+    page.click('[data-act=ksave]')
+    k = page.evaluate('TOEIC.omrSets()["테스트 교재-TEST 1"].key')
+    check('세트 등록(붙여넣기+번호별)', len(k) == 100 and k['1'] == 'A' and k['5'] == 'D' and k['100'] == 'D', k.get('5'))
+    page.select_option('#set', '테스트 교재-TEST 1')
+    page.click('[data-act=full]')
+    check('전체 실전: LC 1~100 먼저', page.locator('#r1').count() == 1 and page.locator('#r101').count() == 0)
+    page.click('#r1 [data-a=A]')
+    page.click('[data-act=rcstart]')
+    check('RC 시작 → 101~200', page.locator('#r101').count() == 1)
+    s = page.evaluate('TOEIC.omrSessions().slice(-1)[0]')
+    check('RC 시작 시각 저장', s['rcStart'] and s['phase'] == 'rc' and s['items']['1']['t'] == 'A')
+    txt = page.evaluate('TOEIC.dayText()')
+    check('기록 텍스트에 실전 블록', txt.count('■ 실전 — ') == 2 and 'LC 정답: 1/100' in txt, txt)
+    csv_text = page.evaluate('TOEIC.omrCsv()')
+    check('OMR CSV BOM·열', csv_text.startswith('﻿날짜,세트,번호,파트,시간 내 답,최종 답'))
+    ctx.close()
+
+
 def t_build_validation():
     print('[build_data.py 검증 실패 케이스]')
     tmp = Path(tempfile.mkdtemp())
@@ -256,6 +372,7 @@ def main():
         t_storage_isolation(browser)
         t_timer_and_flow(browser)
         t_merge_and_text(browser)
+        t_omr(browser)
         browser.close()
     t_build_validation()
     bad = [r for r in results if not r[1]]

@@ -162,8 +162,188 @@
   }
   function expText(e) { return e && e.t ? e.t.replace(/\s*\n\s*/g, ' ').trim() : '(해설 없음)'; }
 
+  /* ---------- 1모듈 OMR ---------- */
+  var PARTS = [['P1', 1, 6], ['P2', 7, 31], ['P3', 32, 70], ['P4', 71, 100],
+    ['P5', 101, 130], ['P6', 131, 146], ['P7', 147, 200]];
+  var RC_MS = 75 * 60000;
+  var MODE_LABEL = { full: '전체 실전', rc: 'RC 실전 75분' };
+
+  function partOf(n) {
+    for (var i = 0; i < PARTS.length; i++) if (n >= PARTS[i][1] && n <= PARTS[i][2]) return PARTS[i][0];
+    return '';
+  }
+  function bookOf(name) { var i = name.lastIndexOf('-'); return i > 0 ? name.slice(0, i) : name; }
+  function roundOf(name) { var i = name.lastIndexOf('-'); return i > 0 ? name.slice(i + 1) : name; }
+
+  function omrSessions() { return get('omr.sessions', []) || []; }
+  // 미리 넣은 세트(data/sets.js) + 화면에서 등록한 세트(번호 단위로 덮어씀)
+  function omrSets() {
+    var base = (window.SETS && window.SETS.sets) || {}, custom = get('omr.customSets', {}) || {}, out = {};
+    Object.keys(base).forEach(function (k) { out[k] = { key: Object.assign({}, base[k].key) }; });
+    Object.keys(custom).forEach(function (k) {
+      out[k] = out[k] || { key: {} };
+      Object.assign(out[k].key, (custom[k] && custom[k].key) || {});
+    });
+    return out;
+  }
+  function omrScale(book) {
+    var base = (window.SETS && window.SETS.scale && window.SETS.scale[book]) || {};
+    var custom = (get('omr.customScale', {}) || {})[book] || {};
+    return Object.assign({}, base, custom);
+  }
+  // 환산표 검증: 정답수 0~100 을 겹침·빈틈 없이 덮어야 함 (build_data.py 와 같은 규칙)
+  function checkScale(items) {
+    if (!items.length) return false;
+    items = items.slice().sort(function (a, b) { return a[0] - b[0]; });
+    if (items[0][0] !== 0 || items[items.length - 1][1] !== 100) return false;
+    for (var i = 0; i < items.length; i++) {
+      var r = items[i];
+      if (r.some(function (v) { return !(v >= 0) || v % 1; }) || r[0] > r[1] || r[2] > r[3]) return false;
+      if (i && r[0] !== items[i - 1][1] + 1) return false;
+    }
+    return true;
+  }
+  function score(book, area, count) {
+    var rows = omrScale(book)[area];
+    if (!rows || count == null) return '';
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (count >= r[0] && count <= r[1]) return r[2] === r[3] ? String(r[2]) : r[2] + '~' + r[3];
+    }
+    return '';
+  }
+
+  /* 세션 집계. 시간 내 = 시간 내 답(t), 무제한 = 최종 답(f). LC 는 시간이 없어 t = f. */
+  function omrStats(s, now) {
+    now = now || Date.now();
+    var key = (omrSets()[s.set] || { key: {} }).key, items = s.items || {};
+    function ok(n, a) { return !!a && key[n] === a; }
+    var st = { parts: [], area: {}, list: [], guess: { n: 0, ok: 0 }, unsure: { n: 0, ok: 0 } };
+    var areas = s.mode === 'full' ? ['LC', 'RC'] : ['RC'];
+    PARTS.forEach(function (p) {
+      var area = p[1] <= 100 ? 'LC' : 'RC';
+      if (areas.indexOf(area) < 0) return;
+      var row = { p: p[0], area: area, t: 0, f: 0, total: p[2] - p[1] + 1, keyed: 0 };
+      for (var n = p[1]; n <= p[2]; n++) {
+        if (!key[n]) continue;
+        row.keyed++;
+        var it = items[n] || {};
+        if (ok(n, it.t)) row.t++;
+        if (ok(n, it.f)) row.f++;
+      }
+      st.parts.push(row);
+    });
+    areas.forEach(function (a) {
+      var ps = st.parts.filter(function (r) { return r.area === a; });
+      var keyed = ps.reduce(function (x, r) { return x + r.keyed; }, 0);
+      st.area[a] = keyed === 100 ? {
+        t: ps.reduce(function (x, r) { return x + r.t; }, 0),
+        f: ps.reduce(function (x, r) { return x + r.f; }, 0)
+      } : null;   // 정답 키가 다 없으면 집계하지 않음
+    });
+    var lo = s.mode === 'full' ? 1 : 101;
+    st.blank = 0;
+    for (var n = lo; n <= 200; n++) {
+      var it = items[n] || {};
+      if (n >= 101 && s.rcStart && !it.t) st.blank++;
+      if (it.g) { st.guess.n++; if (ok(n, it.f)) st.guess.ok++; }
+      if (it.h) { st.unsure.n++; if (ok(n, it.f)) st.unsure.ok++; }
+      if (n >= 101 && !s.rcStart) continue;
+      var wrong = key[n] && !ok(n, it.f);
+      if (wrong || it.g || it.h || it.x) {
+        st.list.push({ n: n, part: partOf(n), ans: it.f || '', key: key[n] || '', ok: ok(n, it.f),
+          flags: [it.g && '찍음', it.h && '헷갈림', it.x && '연장'].filter(Boolean), c: it.c || '', e: it.e || '' });
+      }
+    }
+    // 랩·지문
+    var laps = s.laps || [];
+    function lapAt(k) { for (var i = laps.length - 1; i >= 0; i--) if (laps[i].k === k) return laps[i].at; return null; }
+    var rel = function (t) { return t == null || !s.rcStart ? null : t - s.rcStart; };
+    var p7in = lapAt('p6');
+    if (p7in == null) {
+      for (var m = 147; m <= 200; m++) {
+        var a = items[m] && items[m].at;
+        if (a && (p7in == null || a < p7in)) p7in = a;
+      }
+    }
+    st.p5end = rel(lapAt('p5'));
+    st.p6end = rel(lapAt('p6'));
+    st.p7in = rel(p7in);
+    st.passages = [];
+    var prev = p7in;
+    laps.filter(function (l) { return l.k === 'p7'; }).forEach(function (l, i) {
+      st.passages.push({ i: i + 1, max: l.max, ms: prev != null ? l.at - prev : null });
+      prev = l.at;
+    });
+    var end = s.endAt || now;
+    st.extMs = s.rcStart ? Math.max(0, end - s.rcStart - RC_MS) : 0;
+    return st;
+  }
+
+  function omrBlock(s, now) {
+    var st = omrStats(s, now), book = bookOf(s.set), round = roundOf(s.set), L = [];
+    var ext = st.extMs > 0 ? ' (연장 ' + Math.max(1, Math.round(st.extMs / 60000)) + '분)' : '';
+    L.push('■ 실전 — ' + s.set + ' / ' + MODE_LABEL[s.mode] + (s.rcStart ? ext : ''));
+    if (s.mode === 'full') {
+      var lc = st.area.LC, lcs = lc ? score(book, 'LC', lc.f) : '';
+      L.push('LC 정답: ' + (lc ? lc.f + '/100' : '정답 키 없음') + (lcs ? ' / 환산 LC: ' + lcs : ''));
+      L.push('LC 파트별 정답: ' + st.parts.filter(function (r) { return r.area === 'LC'; })
+        .map(function (r) { return r.p + ' ' + r.f + '/' + r.total; }).join(', '));
+    }
+    if (s.rcStart) {
+      var rc = st.area.RC;
+      if (rc) {
+        var a = score(book, 'RC', rc.t), b = score(book, 'RC', rc.f);
+        L.push('RC 정답: 시간 내 ' + rc.t + '/100 · 무제한 ' + rc.f + '/100' +
+          (a || b ? ' / 환산 RC: 시간 내 ' + (a || '-') + ' · 무제한 ' + (b || '-') : ''));
+      } else L.push('RC 정답: 정답 키 없음');
+      L.push('파트별 정답(시간 내·무제한): ' + st.parts.filter(function (r) { return r.area === 'RC'; })
+        .map(function (r) { return r.p + ' ' + r.t + '·' + r.f + '/' + r.total; }).join(', '));
+      var t = function (ms) { return ms == null ? '-' : mss(ms); };
+      L.push('시간: P5 종료 ' + t(st.p5end) + ' / P6 종료 ' + t(st.p6end) + ' / P7 진입 ' + t(st.p7in));
+    }
+    L.push((s.rcStart ? '못 푼 문항(시간 종료 시): ' + st.blank + ' / ' : '') +
+      '찍음: ' + st.guess.n + ' (정답 ' + st.guess.ok + ') / 헷갈림: ' + st.unsure.n + ' (정답 ' + st.unsure.ok + ')');
+    if (st.passages.length) {
+      L.push('[지문별 소요 시간]');
+      L.push(st.passages.map(function (p) {
+        return '지문' + p.i + ' (~' + p.max + ') ' + (p.ms == null ? '-' : mss(p.ms));
+      }).join(' / '));
+    }
+    if (st.list.length) {
+      L.push('[오답·찍음·헷갈림·연장 문항]');
+      st.list.forEach(function (x) {
+        L.push((x.c || '-') + ' | ' + round + '-' + x.n + ' / ' + x.part + ' / 내 답 ' + (x.ans || '없음') +
+          '·정답 ' + (x.key || '?') + (x.flags.length ? ' / ' + x.flags.join('·') : '') + ' / ' +
+          (x.e || (x.c ? '(해설 없음)' : '(분류 전)')));
+      });
+    }
+    return L.join('\n');
+  }
+
+  function omrDayBlock(day) {
+    return omrSessions().filter(function (s) { return dayKey(s.startedAt) === day; })
+      .map(function (s) { return omrBlock(s); }).join('\n\n');
+  }
+
+  function omrCsv() {
+    var rows = [['날짜', '세트', '번호', '파트', '시간 내 답', '최종 답', '정답', 'O/X', '찍음', '헷갈림', '연장', '분류', '1줄 해설']];
+    var sets = omrSets();
+    omrSessions().forEach(function (s) {
+      var key = (sets[s.set] || { key: {} }).key, items = s.items || {};
+      var lo = s.mode === 'full' ? 1 : 101, hi = s.rcStart ? 200 : 100;
+      for (var n = lo; n <= hi; n++) {
+        var it = items[n] || {};
+        rows.push([dayKey(s.startedAt), s.set, n, partOf(n), it.t || '', it.f || '', key[n] || '',
+          key[n] ? (it.f === key[n] ? 'O' : 'X') : '', it.g ? 'Y' : '', it.h ? 'Y' : '', it.x ? 'Y' : '',
+          it.c || '', it.e || '']);
+      }
+    });
+    return csvText(rows);
+  }
+
   /* ---------- 기록 텍스트 ---------- */
-  var blockMakers = [];   // 1모듈 블록은 omr 쪽 구현 시 앞에 추가(6-6 순서: 실전 → Part 5)
+  var blockMakers = [omrDayBlock];   // 6-6 순서: 실전 → Part 5
   function dayText(day) {
     day = day || dayKey(Date.now());
     var blocks = blockMakers.concat([p5Block]).map(function (f) { return f(day); })
@@ -315,6 +495,9 @@
     settings: settings,
     p5Sessions: p5Sessions, p5Exps: p5Exps, p5Map: p5Map, p5Attempts: p5Attempts,
     p5WrongLatest: p5WrongLatest, p5WrongPoints: p5WrongPoints, p5Csv: p5Csv,
+    PARTS: PARTS, RC_MS: RC_MS, MODE_LABEL: MODE_LABEL, partOf: partOf, bookOf: bookOf, roundOf: roundOf,
+    omrSessions: omrSessions, omrSets: omrSets, omrScale: omrScale, checkScale: checkScale, score: score,
+    omrStats: omrStats, omrBlock: omrBlock, omrCsv: omrCsv,
     blockMakers: blockMakers, dayText: dayText, copyText: copyText,
     csvText: csvText, download: download, stamp: stamp,
     backupData: backupData, restore: restore, resetAll: resetAll,
