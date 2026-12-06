@@ -1,0 +1,28 @@
+# 화이트리스트: 전부 막고 올릴 것만 ! 로 연다
+*
+!*/
+
+!.gitignore
+!index.html
+!part5.html
+!omr.html
+!manifest.webmanifest
+!데이터_갱신.bat
+!README_토익웹앱.md
+!CLAUDE.md
+!assets/**
+!data/**
+!source/**
+!tools/**
+!_test/**
+!00. 기획서/**
+
+# 열어 둔 폴더 안에서도 다시 막을 것
+__pycache__/
+*.pyc
+_test/shots/
+~$*
+
+# 절대 올리지 않음
+PDF 자료/
+_archive/

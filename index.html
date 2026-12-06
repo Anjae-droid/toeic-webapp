@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f5f1ea">
+<title>토익 웹앱</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="assets/icon-180.png">
+<link rel="stylesheet" href="assets/style.css?v=20261206142637">
+</head>
+<body>
+<header class="top"><h1>토익 웹앱</h1></header>
+<main>
+  <a class="btn primary" href="part5.html">Part 5 고난도</a>
+  <button class="btn" id="copy" style="margin-top:10px">오늘 기록 복사</button>
+
+  <div class="card" style="margin-top:12px">
+    <h2>백업</h2>
+    <div class="row">
+      <button class="btn" id="backup">백업 받기</button>
+      <button class="btn" id="restore">불러오기</button>
+    </div>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+  </div>
+
+  <div class="card">
+    <h2>설정</h2>
+    <label class="field">Part 5 목표 시간 <input type="number" id="target" min="1" max="600" inputmode="numeric"> 초</label>
+    <button class="btn" id="reset" style="margin-top:14px">초기화</button>
+  </div>
+</main>
+<script src="data/part5.js?v=20261206142637"></script>
+<script src="assets/common.js?v=20261206142637"></script>
+<script>
+(function () {
+  'use strict';
+  var T = window.TOEIC;
+  function $(id) { return document.getElementById(id); }
+
+  $('copy').onclick = function () {
+    var text = T.dayText();
+    if (!text) return T.toast('오늘 기록 없음');
+    T.copyText(text, function (ok) { if (ok) T.toast('복사됨'); });
+  };
+
+  $('backup').onclick = function () {
+    T.download('toeic-backup-' + T.stamp() + '.json', JSON.stringify(T.backupData()), 'application/json');
+  };
+  $('restore').onclick = function () { $('file').click(); };
+  $('file').onchange = function () {
+    var f = this.files[0];
+    this.value = '';
+    if (!f) return;
+    var r = new FileReader();
+    r.onload = function () {
+      try {
+        var n = T.restore(JSON.parse(r.result));
+        T.toast('불러오기 완료 (' + n + ')');
+        loadSettings();
+      } catch (e) { alert('불러오기 실패: ' + e.message); }
+    };
+    r.readAsText(f, 'utf-8');
+  };
+
+  function loadSettings() { $('target').value = T.settings().targetSec; }
+  $('target').onchange = function () {
+    var v = parseInt(this.value, 10);
+    if (!(v > 0)) return loadSettings();
+    var s = T.settings();
+    s.targetSec = v;
+    T.set('settings', s);
+    T.toast('저장됨');
+  };
+  $('reset').onclick = function () {
+    if (!confirm('이 기기의 토익 웹앱 기록을 모두 지울까요?')) return;
+    T.resetAll();
+    loadSettings();
+    T.toast('초기화됨');
+  };
+  loadSettings();
+})();
+</script>
+</body>
+</html>
